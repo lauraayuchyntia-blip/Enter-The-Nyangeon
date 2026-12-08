@@ -29,7 +29,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # ── 3. Android SDK (pakai SDK bawaan runner, tanpa setup-android@v3) ──
+      # ── 3. Android SDK (pakai SDK bawaan runner) ───────────────
       - name: Install Android build tools & platform
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -70,7 +70,6 @@ jobs:
           unzip -q templates.tpz -d templates_extracted
           cp templates_extracted/templates/android_debug.apk   "$TEMPLATE_DIR/"
           cp templates_extracted/templates/android_release.apk "$TEMPLATE_DIR/"
-          # Godot butuh file version
           echo "4.7.stable" > "$TEMPLATE_DIR/version.txt"
 
       # ── 6. Keystore (dari GitHub Secret) ───────────────────────
@@ -78,17 +77,32 @@ jobs:
         run: |
           echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > /tmp/etn-release.keystore
 
-      # ── 7. Patch project.godot – paksa Compatibility di Android ─
-      - name: Patch renderer to gl_compatibility for Android
+      # ── 7. Patch project.godot – paksa gl_compatibility & bersihkan godot_ai ──
+      - name: Patch project.godot for Android OpenGL ES
         run: |
-          if grep -q 'rendering_method.android' project.godot; then
-            sed -i 's|renderer/rendering_method.android=.*|renderer/rendering_method.android="gl_compatibility"|' project.godot
-          else
-            sed -i '/^\[rendering\]/a renderer\/rendering_method.android="gl_compatibility"' project.godot
-            # fallback kalau section belum ada
-            grep -q '\[rendering\]' project.godot || echo -e '\n[rendering]\nrenderer/rendering_method.android="gl_compatibility"' >> project.godot
-          fi
-          echo "--- project.godot rendering section ---"
+          python3 - <<'PYEOF'
+          import re, pathlib
+
+          p = pathlib.Path("project.godot")
+          txt = p.read_text(encoding="utf-8")
+
+          # Hapus referensi autoload/plugin godot_ai yang tidak ada di repo
+          txt = re.sub(r'^.*addons/godot_ai.*\n?', '', txt, flags=re.MULTILINE)
+
+          # Paksa renderer editor & Android sama-sama gl_compatibility agar Shader Baker tidak error
+          if re.search(r'^renderer/rendering_method=', txt, flags=re.MULTILINE):
+              txt = re.sub(r'^renderer/rendering_method=.*', 'renderer/rendering_method="gl_compatibility"', txt, flags=re.MULTILINE)
+          else:
+              txt += '\n[rendering]\nrenderer/rendering_method="gl_compatibility"\n'
+
+          if re.search(r'^renderer/rendering_method\.android=', txt, flags=re.MULTILINE):
+              txt = re.sub(r'^renderer/rendering_method\.android=.*', 'renderer/rendering_method.android="gl_compatibility"', txt, flags=re.MULTILINE)
+          else:
+              txt = re.sub(r'(\[rendering\]\n)', r'\1renderer/rendering_method.android="gl_compatibility"\n', txt, count=1)
+
+          p.write_text(txt, encoding="utf-8")
+          print("Patched project.godot OK")
+          PYEOF
           grep -A5 '\[rendering\]' project.godot || true
 
       # ── 8. Patch export_presets.cfg ─────────────────────────────
@@ -103,19 +117,19 @@ jobs:
               r'texture_format/etc2_astc=\S+':    'texture_format/etc2_astc=true',
               r'texture_format/s3tc_bptc=\S+':    'texture_format/s3tc_bptc=false',
               r'shader_baker/enabled=\S+':         'shader_baker/enabled=false',
-              r'gradle_build/min_sdk="[^"]*"':    'gradle_build/min_sdk="29"',
-              r'gradle_build/target_sdk="[^"]*"': 'gradle_build/target_sdk="34"',
+              # Kosongkan min_sdk & target_sdk agar tidak butuh Use Gradle Build
+              r'gradle_build/min_sdk="[^"]*"':    'gradle_build/min_sdk=""',
+              r'gradle_build/target_sdk="[^"]*"': 'gradle_build/target_sdk=""',
               r'architectures/armeabi-v7a=\S+':    'architectures/armeabi-v7a=true',
               r'export_path="[^"]*\.apk"':         'export_path="Enter_The_Nyangeon_OpenGLES.apk"',
           }
 
           for pattern, replacement in patches.items():
-              cfg = re.sub(pattern, replacement, cfg, count=1)
+              cfg = re.sub(pattern, replacement, cfg)
 
           ks_path     = '/tmp/etn-release.keystore'
           ks_user     = os.environ.get('KS_USER', 'etn')
           ks_pass     = os.environ.get('KS_PASS', '')
-          ks_key_pass = os.environ.get('KS_KEY_PASS', '')
 
           cfg = re.sub(r'keystore/release="[^"]*"',          f'keystore/release="{ks_path}"',       cfg)
           cfg = re.sub(r'keystore/release_user="[^"]*"',     f'keystore/release_user="{ks_user}"', cfg)
