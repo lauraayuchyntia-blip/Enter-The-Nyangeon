@@ -35,7 +35,20 @@ jobs:
 
       - name: Install Android build tools & platform
         run: |
-          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" --sdk_root=$ANDROID_SDK_ROOT
+          SDK_MANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | $SDK_MANAGER --licenses > /dev/null
+          $SDK_MANAGER "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Configure Godot Editor Settings for Android SDK
+        run: |
+          GODOT_CONFIG_DIR="$HOME/.config/godot"
+          mkdir -p "$GODOT_CONFIG_DIR"
+          cat <<EOF > "$GODOT_CONFIG_DIR/editor_settings-4.tres"
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          EOF
 
       # ── 4. Godot 4.7 headless ──────────────────────────────────
       - name: Download Godot 4.7 headless
@@ -81,34 +94,30 @@ jobs:
       - name: Patch export_presets.cfg for OpenGL ES
         run: |
           python3 - <<'PYEOF'
-          import re, pathlib
+          import re, pathlib, os
 
           cfg = pathlib.Path("export_presets.cfg").read_text(encoding="utf-8")
 
-          # Temukan blok preset Android (preset.1)
-          # Patch options yang diperlukan
           patches = {
-              r'texture_format/etc2_astc=\S+':  'texture_format/etc2_astc=true',
-              r'texture_format/s3tc_bptc=\S+':  'texture_format/s3tc_bptc=false',
-              r'shader_baker/enabled=\S+':       'shader_baker/enabled=false',
-              r'gradle_build/min_sdk="?"?':      'gradle_build/min_sdk="29"',
-              r'gradle_build/target_sdk="?"?':   'gradle_build/target_sdk="34"',
-              r'architectures/armeabi-v7a=\S+':  'architectures/armeabi-v7a=true',
-              r'export_path="[^"]*\.apk"':       'export_path="Enter_The_Nyangeon_OpenGLES.apk"',
+              r'texture_format/etc2_astc=\S+':    'texture_format/etc2_astc=true',
+              r'texture_format/s3tc_bptc=\S+':    'texture_format/s3tc_bptc=false',
+              r'shader_baker/enabled=\S+':         'shader_baker/enabled=false',
+              r'gradle_build/min_sdk="[^"]*"':    'gradle_build/min_sdk="29"',
+              r'gradle_build/target_sdk="[^"]*"': 'gradle_build/target_sdk="34"',
+              r'architectures/armeabi-v7a=\S+':    'architectures/armeabi-v7a=true',
+              r'export_path="[^"]*\.apk"':         'export_path="Enter_The_Nyangeon_OpenGLES.apk"',
           }
 
           for pattern, replacement in patches.items():
               cfg = re.sub(pattern, replacement, cfg, count=1)
 
-          # Patch keystore dari env (injected saat runtime)
-          import os
-          ks_path    = '/tmp/etn-release.keystore'
-          ks_user    = os.environ.get('KS_USER', 'etn')
-          ks_pass    = os.environ.get('KS_PASS', '')
-          ks_key_pass= os.environ.get('KS_KEY_PASS', '')
+          ks_path     = '/tmp/etn-release.keystore'
+          ks_user     = os.environ.get('KS_USER', 'etn')
+          ks_pass     = os.environ.get('KS_PASS', '')
+          ks_key_pass = os.environ.get('KS_KEY_PASS', '')
 
-          cfg = re.sub(r'keystore/release="[^"]*"',      f'keystore/release="{ks_path}"',       cfg)
-          cfg = re.sub(r'keystore/release_user="[^"]*"', f'keystore/release_user="{ks_user}"', cfg)
+          cfg = re.sub(r'keystore/release="[^"]*"',          f'keystore/release="{ks_path}"',       cfg)
+          cfg = re.sub(r'keystore/release_user="[^"]*"',     f'keystore/release_user="{ks_user}"', cfg)
           cfg = re.sub(r'keystore/release_password="[^"]*"', f'keystore/release_password="{ks_pass}"', cfg)
 
           pathlib.Path("export_presets.cfg").write_text(cfg, encoding="utf-8")
