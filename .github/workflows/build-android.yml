@@ -1,4 +1,4 @@
-name: Build Android APK (OpenGL ES)
+name: Build Android APK (OpenGL ES - Debug)
 
 on:
   workflow_dispatch:          # jalankan manual dari tab Actions
@@ -11,7 +11,7 @@ on:
 
 jobs:
   build-android:
-    name: Build APK – Compatibility (OpenGL ES 3.0)
+    name: Build Debug APK – Compatibility (OpenGL ES 3.0)
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -22,7 +22,7 @@ jobs:
         with:
           lfs: false          # repo tidak pakai LFS
 
-      # ── 2. Java (diperlukan Godot export + Gradle) ─────────────
+      # ── 2. Java (diperlukan Godot export + keytool) ────────────
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
@@ -40,8 +40,17 @@ jobs:
           yes | "$SDK_MANAGER" --licenses > /dev/null
           "$SDK_MANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
-      - name: Configure Godot Editor Settings for Android SDK
+      # ── 4. Generate Debug Keystore & Set Editor Settings ───────
+      - name: Generate debug keystore & Godot Editor Settings
         run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -keyalg RSA -genkeypair -alias androiddebugkey \
+              -keypass android -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -dname "CN=Android Debug,O=Android,C=US" \
+              -validity 9999
+          fi
+
           GODOT_CONFIG_DIR="$HOME/.config/godot"
           mkdir -p "$GODOT_CONFIG_DIR"
           cat <<EOF > "$GODOT_CONFIG_DIR/editor_settings-4.tres"
@@ -49,9 +58,12 @@ jobs:
 
           [resource]
           export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
           EOF
 
-      # ── 4. Godot 4.7 headless ──────────────────────────────────
+      # ── 5. Godot 4.7 headless ──────────────────────────────────
       - name: Download Godot 4.7 headless
         run: |
           wget -q "https://github.com/godotengine/godot/releases/download/4.7-stable/Godot_v4.7-stable_linux.x86_64.zip" \
@@ -60,7 +72,7 @@ jobs:
           chmod +x Godot_v4.7-stable_linux.x86_64
           sudo mv Godot_v4.7-stable_linux.x86_64 /usr/local/bin/godot
 
-      # ── 5. Android export template ─────────────────────────────
+      # ── 6. Android export template ─────────────────────────────
       - name: Download Godot Android export template
         run: |
           TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.7.stable"
@@ -71,11 +83,6 @@ jobs:
           cp templates_extracted/templates/android_debug.apk   "$TEMPLATE_DIR/"
           cp templates_extracted/templates/android_release.apk "$TEMPLATE_DIR/"
           echo "4.7.stable" > "$TEMPLATE_DIR/version.txt"
-
-      # ── 6. Keystore (dari GitHub Secret) ───────────────────────
-      - name: Decode keystore
-        run: |
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > /tmp/etn-release.keystore
 
       # ── 7. Patch project.godot – paksa gl_compatibility & bersihkan godot_ai ──
       - name: Patch project.godot for Android OpenGL ES
@@ -89,7 +96,7 @@ jobs:
           # Hapus referensi autoload/plugin godot_ai yang tidak ada di repo
           txt = re.sub(r'^.*addons/godot_ai.*\n?', '', txt, flags=re.MULTILINE)
 
-          # Paksa renderer editor & Android sama-sama gl_compatibility agar Shader Baker tidak error
+          # Paksa renderer editor & Android sama-sama gl_compatibility
           if re.search(r'^renderer/rendering_method=', txt, flags=re.MULTILINE):
               txt = re.sub(r'^renderer/rendering_method=.*', 'renderer/rendering_method="gl_compatibility"', txt, flags=re.MULTILINE)
           else:
@@ -109,7 +116,7 @@ jobs:
       - name: Patch export_presets.cfg for OpenGL ES
         run: |
           python3 - <<'PYEOF'
-          import re, pathlib, os
+          import re, pathlib
 
           cfg = pathlib.Path("export_presets.cfg").read_text(encoding="utf-8")
 
@@ -117,49 +124,36 @@ jobs:
               r'texture_format/etc2_astc=\S+':    'texture_format/etc2_astc=true',
               r'texture_format/s3tc_bptc=\S+':    'texture_format/s3tc_bptc=false',
               r'shader_baker/enabled=\S+':         'shader_baker/enabled=false',
-              # Kosongkan min_sdk & target_sdk agar tidak butuh Use Gradle Build
               r'gradle_build/min_sdk="[^"]*"':    'gradle_build/min_sdk=""',
               r'gradle_build/target_sdk="[^"]*"': 'gradle_build/target_sdk=""',
               r'architectures/armeabi-v7a=\S+':    'architectures/armeabi-v7a=true',
-              r'export_path="[^"]*\.apk"':         'export_path="Enter_The_Nyangeon_OpenGLES.apk"',
+              r'export_path="[^"]*\.apk"':         'export_path="Enter_The_Nyangeon_OpenGLES_Debug.apk"',
           }
 
           for pattern, replacement in patches.items():
               cfg = re.sub(pattern, replacement, cfg)
 
-          ks_path     = '/tmp/etn-release.keystore'
-          ks_user     = os.environ.get('KS_USER', 'etn')
-          ks_pass     = os.environ.get('KS_PASS', '')
-
-          cfg = re.sub(r'keystore/release="[^"]*"',          f'keystore/release="{ks_path}"',       cfg)
-          cfg = re.sub(r'keystore/release_user="[^"]*"',     f'keystore/release_user="{ks_user}"', cfg)
-          cfg = re.sub(r'keystore/release_password="[^"]*"', f'keystore/release_password="{ks_pass}"', cfg)
-
           pathlib.Path("export_presets.cfg").write_text(cfg, encoding="utf-8")
           print("Patched export_presets.cfg OK")
           PYEOF
-        env:
-          KS_USER:     ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
-          KS_PASS:     ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KS_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
       # ── 9. Godot import – biarkan engine index asset ───────────
       - name: Run Godot import pass
         run: |
           timeout 120 godot --headless --editor --quit --path . 2>&1 | tail -20 || true
 
-      # ── 10. Export APK ─────────────────────────────────────────
-      - name: Export Android APK
+      # ── 10. Export Debug APK ───────────────────────────────────
+      - name: Export Android Debug APK
         run: |
           mkdir -p dist
-          godot --headless --export-release "Android" dist/Enter_The_Nyangeon_OpenGLES.apk --path .
+          godot --headless --verbose --export-debug "Android" dist/Enter_The_Nyangeon_OpenGLES_Debug.apk --path .
           ls -lh dist/
 
       # ── 11. Upload artifact ────────────────────────────────────
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: ETN-Android-OpenGLES-${{ github.sha }}
-          path: dist/Enter_The_Nyangeon_OpenGLES.apk
+          name: ETN-Android-OpenGLES-Debug-${{ github.sha }}
+          path: dist/Enter_The_Nyangeon_OpenGLES_Debug.apk
           retention-days: 30
           if-no-files-found: error
