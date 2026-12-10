@@ -32,6 +32,12 @@
 
 - SUPERSEDED: 2026-10-14 同类 Relay 报错已由排队旧包/断线事件顺序的确定性守卫复现并修复；LAN 同 poll 多端退出另复现 ENet 原生成员通知及玩法发送错误，薄适配器修复后全套与复跑严格通过。旧历史现象不删除，详见下方新记录（来源：test）。
 
+### [Perf/Mobile] `screen_outline` 没有接入既有的 `Game.screen_filters` 开关，可能是比 Android-CI 补丁更合适的长期方案
+- Evidence / 证据: `script/Game.gd:69`（`screen_filters: bool = false`，存档默认 `not OS.has_feature("mobile")`——即移动端默认关）；`script/game_option.gd:36,44-46,134-135,155`（设置页开关 + 移动端提示 `option_screen_filters_mobile_notice`）；已消费该开关的三处：`ui/hare_optic_overlay.gd`、`ui/stealth_overlay.gd`、`ui/crt_overlay.gd`（均用 `_use_screen_filter()`/等效逻辑在"读屏幕纹理版"与"不读屏幕纹理版"节点间切换，关闭时四个节点全隐藏、无渲染开销）。`shaders/screen_outline.gdshader` 挂载的 20 个 `.tscn`（`script/entity_ENEMY.gd:1317-1337` 的 `_outline_materials()/_apply_outline_state()`、`script/player.gd:204`、`script/enemy_part.gd:87`、`script/summoned_follower.gd:60`、`script/turret_summoned.gd:55`、`scenes/update_item/robotic_vacuum_cleaner_body.gd:43`、`scenes/enemies/sandbag.gd:72` 等）全部只调用 `set_shader_parameter()` 改 `outline_width/outline_color/flash_opacity`，从未按 `Game.screen_filters` 切换 `material.shader` 本身——即该开关对 `screen_outline` 完全不生效。
+- Notes / 说明: 本会话已完成的修法（见上方 2026-12-09 两条）是**只在 Android 导出流水线**里把全部 20 个 `.tscn` 的 `screen_outline.gdshader` 引用静态替换成不读屏幕纹理的 `screen_outline_mobile.gdshader`，源仓库 `.tscn`/脚本零改动，已本地验证（import 通过）。更贴合仓库既有约定的做法，是让 `screen_outline` 也像另外三个滤镜一样接入 `Game.screen_filters`：运行期按开关在 `screen_outline.gdshader`/`screen_outline_mobile.gdshader` 间切换材质的 `shader` 属性（两者 uniform 名称/语义完全一致，`set_shader_parameter` 调用不用改）。好处：① 对桌面/编辑器同样零风险（开关默认开，行为不变）；② 移动端默认即走轻量版（复用现有默认值 `not OS.has_feature("mobile")`），且玩家可在设置里手动切回（沿用既有 `option_screen_filters_mobile_notice` 提示），比"移动端强制 30FPS 封顶"更细粒度；③ 不依赖 CI 时的 `.tscn` 正则补丁（不必担心 `uid` 覆盖问题），調试/非 Android 构建也能验证效果。**代价/风险**：要在 ~20 个场景或其共用脚本里新增"按 `Game.screen_filters` 切换材质 shader"的挂载点（例如扩展 `entity_ENEMY._outline_materials()` 的思路到 player/support/item 各处），改动面比当前的 CI-only 方案大得多，且本会话没有真机环境做视觉回归，**未实施**，先记录待用户确认是否要换成这个方向。
+- Source / 来源: code
+- Date / 日期: 2026-12-10
+
 ---
 
 ### [Foundation] Autoload 顺序 = `_ready` 顺序，Game 依赖后声明的 SupportData
@@ -5322,3 +5328,15 @@ SUPERSEDED: 2026-11-06 改为 Core/Optional 内的 source 1 随机贴图标记�
 - Notes / 说明: ① 术语先对齐 en，再统一各语言：回合=`ラウンド`/`라운드`/`раунд`（不是 `ウェーブ`）；层=`スタック`/`중첩`/`стак`；避免 `重複`/`層数` 混用。② ko 助词按收音：`확률`(ㄹ)→이/과，`피해`(无收音)→가/와，`중첩`(ㅂ)→이/과。③ 翻译时不要凭原文主语补写：`Враги`/`Enemies` 这类添加会反转机制对象。④ 语言下拉的 PopupMenu 必须用 `LocaleFont.get_popup_pixel_font()` 复合字体链，否则 ko/ru 语言名缺字。⑤ `tests/check_localization.py` 的 8 列改动按仓库约定不入库，合并时恢复 main 版；本地验证另存临时版。
 - Source / 来源: code | user
 - Date / 日期: 2026-12-06
+
+### [Perf][Mobile] 持续掉帧根因定位：`screen_outline.gdshader` 几乎全角色/敌人/道具常驻 SCREEN_TEXTURE，低端 GPU 回合内必卡
+- Evidence / 证据: 用户反馈（Infinix Hot 9 Play，PowerVR GE8322，OpenGL ES 3.0 / Compatibility 渲染器）：进游戏不 crash、不吃 RAM，但**一进回合就卡，只有菜单/回合结算间隙不卡**，下一回合又卡。排查：`shaders/screen_outline.gdshader` 用 `uniform sampler2D screen_texture : hint_screen_texture`（`SCREEN_TEXTURE`/`SCREEN_UV`）做描边，仓库里 20 个 `.tscn`（几乎所有玩家角色、`erosion_tower`/`goliath` 两个 Boss、`kei_summoned` 召唤物、多个道具/支援体）都把它挂在常驻材质上，`outline_width` 常年 >0（描边是永久美术风格，非仅受击才画）——即**只要该实体在场，每帧都要让渲染器为它做一次 backbuffer 拷贝**，与回合内敌人/子弹数量同步增长；菜单/结算间隙场上没有这些实体，天然不卡，与用户描述的症状完全吻合。2026-10-03 的既有条目（`docs/LEARNINGS.md` "移动端限 `Engine.max_fps=60`"）当时就留了"若无效需按渲染器/`hdr_2d`/物理插值继续排查"的待办，`mod_sdk/mobile_hotfix/`（WIP，不入库）里已有同项目方针验证：另一次 `aris_armed` 崩溃热修把 `CanvasGroup.material` 换成自写 `safe_outline.gdshader`（`TEXTURE`/`UV` 替代 `SCREEN_TEXTURE`/`SCREEN_UV`，保留相同 uniform 接口）确认思路可行。
+- Notes / 说明: **方案**：不改仓库里的 20 个 `.tscn`、不碰桌面/编辑器渲染，只在 **Android 构建流水线**（`.github/workflows/build-android.yml`）里新增一步，对本次导出用的全部 `.tscn` 做纯文本替换：把 `[ext_resource type="Shader" uid="uid://cmu3hnm13h23n" path="res://shaders/screen_outline.gdshader" id="..."]` 整条替换成不带 `uid` 的 `[ext_resource type="Shader" path="res://shaders/screen_outline_mobile.gdshader" id="..."]`（**必须去掉 `uid`**——Godot 4 的 `ext_resource` 优先按 UID 解析，只改 `path` 不删 `uid` 不会真正切换文件）；新增 `shaders/screen_outline_mobile.gdshader`（正式提交到仓库，桌面平台不引用它、不受影响）用 `TEXTURE`/`UV` + `TEXTURE_PIXEL_SIZE` 复刻同样的四邻域取色描边算法，`outline_width`/`outline_color`/`flash_opacity`/`design_size` 四个 uniform 名称与语义完全不变，脚本侧（`player.gd`/`entity_ENEMY.gd` 等 `set_shader_parameter` 调用）零改动。对单精灵（直接贴材质）与 `CanvasGroup`（先合成多子节点再整体描边，player.gd 用的就是这种）两种现有用法，`TEXTURE/UV` 都正确指向"这个节点自己已经渲染好的像素"，视觉效果应与屏幕采样版一致；仅在"要把下层背景颜色也纳入描边取色"这种从未被用到的边缘用法上有差异。**同批顺带**：Android 导出的 `project.godot` 额外加一行 `viewport/hdr_2d=false`（源仓库不改，只影响这次导出产物）——`hdr_2d` 在 Compatibility 渲染器下要半精度渲染目标，弱 GPU 上既加带宽也可能退化成软件路径，`mod_sdk/mobile_hotfix/` 里那次崩溃热修也认定它是嫌疑项之一（当时只是"运行期改不了，尽力"）。**本地验证**：下载 Godot 4.7 headless 到临时目录，复制整份工程（不含 `.git`）套用同一段 Python 正则做 dry-run，20 个引用全部命中替换、复查无残留旧引用；再跑 `--headless --editor --quit` 全量 import，无 shader 编译错误、无 `.tscn` 解析错误（仅有的报错是仓库里本就没提交的 `addons/godot_ai` 插件缺失，与本次改动无关，CI 的第 7 步本就会清掉这条）。**未改/暂不动**：没有触碰 `ENEMY_SPAWN_CAP`（80）等难度相关常量——那会改变游戏平衡而不只是性能，不在"保持原样"的范围内；玩家仍可在设置里把 FPS 调回 60+（`Game.apply_max_fps()` 现在会在移动端把超过 30 的档位强制封顶到 30，但不影响存档里记的档位数字本身）。
+- Source / 来源: code | test
+- Date / 日期: 2026-12-09
+
+### [Perf][Mobile] 移动端默认帧率/特效频率上限下调，避免首次进游戏就顶格渲染
+- Evidence / 证据: `script/Game.gd` 原来 `max_fps_index` 默认 1（=60 FPS，全平台一致）、`effect_freq` 存档默认 4（最密）；低端移动 GPU 首次运行（无存档）即以这两个最高档跑。
+- Notes / 说明: `Game._ready()` 里 `load_config()` 之后、`apply_max_fps()` 之前插入移动端保底：`is_mobile_platform` 为真时，若当前 `max_fps_index` 对应帧率 >30 则直接 `Engine.max_fps=30`（不新增档位，复用现有 `FPS_CHOICES`）；若 `effect_freq>2` 则降到 2。同时改 `apply_max_fps()`：移动端只要目标帧率 >30 就封顶到 30（覆盖玩家手动调高到 60/75/90/120/144 档的情况），**但不改写 `max_fps_index` 本身的存档含义**，玩家在设置里仍看到自己选的档位，只是实际运行帧率在移动端被兜底。两个值都只是"保底默认"，玩家可在设置里手动调整，调整后立即按新档位走（含仍受 30 封顶）。这是纯脚本改动，不涉及 shader/渲染管线，和上一条（screen_outline 移动安全版）互不依赖，各自都能单独生效。
+- Source / 来源: code
+- Date / 日期: 2026-12-09

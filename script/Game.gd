@@ -120,6 +120,18 @@ func _ready():
 	_last_non_touch_input_msec = now
 	_last_watchdog_msec = now
 	load_config()
+	# 移动端性能保底：首次运行（无存档）或当前设置超出安全范围时，强制限制至 30 FPS
+	# 并将特效频率降至低挡，避免 GPU 瓶颈导致持续掉帧。
+	# 玩家可在设置中手动调高，调整结果会被存档覆盖。
+	if is_mobile_platform:
+		# FPS_CHOICES = [0,60,75,90,120,144]；索引 1 = 60，使用高于 30 FPS 的设置时降为 30。
+		# 不存在 30 FPS 档位，直接用 Engine.max_fps 而非索引。
+		if max_fps_index == 0 or FPS_CHOICES[max_fps_index] > 30:
+			max_fps_index = 1  # 保持索引合法；实际帧率由下方 Engine.max_fps 覆盖
+			Engine.max_fps = 30
+		# effect_freq：0=最稀疏 … 4=最密集；移动端默认不超过 2。
+		if effect_freq > 2:
+			effect_freq = 2
 	# 帧率上限由设置项（max_fps_index）决定：全平台默认 60（索引 1），0=无限制；
 	# 启用 2D 物理插值后高刷下不再需要强制对齐物理 60Hz。
 	apply_max_fps()
@@ -395,7 +407,12 @@ func _note_input(now: int, desc: String, non_touch: bool) -> void:
 func apply_max_fps():
 	var idx: int = clampi(max_fps_index, 0, FPS_CHOICES.size() - 1)
 	max_fps_index = idx
-	Engine.max_fps = FPS_CHOICES[idx]
+	var target_fps: int = FPS_CHOICES[idx]
+	# 移动端：若用户选择的档位超过 30 FPS，仍强制限为 30，保护低端 GPU。
+	if is_mobile_platform and target_fps > 30:
+		Engine.max_fps = 30
+	else:
+		Engine.max_fps = target_fps
 
 # 运行期应用 2D 物理插值开关（默认关）。SceneTree 属性可在运行期安全切换。
 func apply_physics_interp():

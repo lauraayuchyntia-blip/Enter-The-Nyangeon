@@ -107,10 +107,50 @@ jobs:
           else:
               txt = re.sub(r'(\[rendering\]\n)', r'\1renderer/rendering_method.android="gl_compatibility"\n', txt, count=1)
 
+          # 低端移动 GPU（PowerVR GE8322 等）性能保护：仅 Android 包关闭 2D HDR。
+          # hdr_2d 在 Compatibility 渲染器下需要半精度渲染目标，弱 GPU 上带宽/兼容性都更差；
+          # 只影响本次导出产物，不改源码仓库的 project.godot（桌面/编辑器不受影响）。
+          if re.search(r'^viewport/hdr_2d=', txt, flags=re.MULTILINE):
+              txt = re.sub(r'^viewport/hdr_2d=.*', 'viewport/hdr_2d=false', txt, flags=re.MULTILINE)
+          else:
+              txt = re.sub(r'(\[rendering\]\n)', r'\1viewport/hdr_2d=false\n', txt, count=1)
+
           p.write_text(txt, encoding="utf-8")
           print("Patched project.godot OK")
           PYEOF
-          grep -A5 '\[rendering\]' project.godot || true
+          grep -A6 '\[rendering\]' project.godot || true
+
+      # ── 7b. 低端移动 GPU 性能保护：描边 shader 换成不读屏幕缓冲的移动安全版 ──
+      # screen_outline.gdshader 用 hint_screen_texture/SCREEN_TEXTURE 做描边，
+      # 几乎所有角色/敌人/道具都挂了这个材质；每个使用它的节点都会让引擎做一次
+      # backbuffer 拷贝，战斗中敌人/子弹一多，在 tile-based 移动 GPU 上就是
+      # 持续掉帧的主因（菜单/回合间无实体用它，所以不卡）。
+      # shaders/screen_outline_mobile.gdshader 改用自身纹理(TEXTURE/UV)采样，
+      # 效果一致但不触发 backbuffer 拷贝；uniform 接口完全相同，脚本不用改。
+      # 仅替换本次导出用的 .tscn 文本引用，不改仓库里的源文件。
+      - name: Patch scene references to mobile-safe outline shader
+        run: |
+          python3 - <<'PYEOF'
+          import re, pathlib
+
+          root = pathlib.Path(".")
+          pattern = re.compile(
+              r'\[ext_resource type="Shader"(?: uid="uid://[^"]*")? '
+              r'path="res://shaders/screen_outline\.gdshader" id="([^"]*)"\]'
+          )
+          replacement = r'[ext_resource type="Shader" path="res://shaders/screen_outline_mobile.gdshader" id="\1"]'
+
+          changed = 0
+          for tscn in root.rglob("*.tscn"):
+              text = tscn.read_text(encoding="utf-8")
+              new_text, n = pattern.subn(replacement, text)
+              if n:
+                  tscn.write_text(new_text, encoding="utf-8")
+                  changed += n
+                  print(f"patched {tscn} ({n})")
+
+          print(f"Total ext_resource references patched: {changed}")
+          PYEOF
 
       # ── 8. Patch export_presets.cfg ─────────────────────────────
       - name: Patch export_presets.cfg for OpenGL ES
